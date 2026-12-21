@@ -7,8 +7,7 @@ typedef struct eval_state
     dlq89_result *result;
     dlq89_priv_query *query;
     dlq89_value *env;
-    unsigned char *bound;
-    size_t *log;
+    size_t *bound; /* zero, or one plus the join depth owning the binding */
     dlq89_value *scan_values;
     unsigned char *scan_bound;
     dlq89_value *tuple;
@@ -166,13 +165,11 @@ static void build_scan(eval_state *s, const dlq89_priv_atom *a)
 }
 
 static int bind_tuple(eval_state *s, const dlq89_priv_atom *a,
-                      size_t *bound_count)
+                      size_t depth)
 {
     size_t i;
-    size_t n;
     const dlq89_priv_term *t;
 
-    n = 0;
     for (i = 0; i < a->arity; ++i)
     {
         t = &a->terms[i];
@@ -193,22 +190,24 @@ static int bind_tuple(eval_state *s, const dlq89_priv_atom *a,
         else
         {
             s->env[t->var] = s->tuple[i];
-            s->bound[t->var] = 1;
-            s->log[n] = t->var;
-            n += 1;
+            s->bound[t->var] = depth + 1;
         }
     }
-    *bound_count = n;
     return i == a->arity;
 }
 
-static void unbind(eval_state *s, size_t n)
+static void unbind(eval_state *s, const dlq89_priv_atom *a, size_t depth)
 {
     size_t i;
+    const dlq89_priv_term *t;
 
-    for (i = 0; i < n; ++i)
+    for (i = 0; i < a->arity; ++i)
     {
-        s->bound[s->log[i]] = 0;
+        t = &a->terms[i];
+        if (t->is_var != 0 && s->bound[t->var] == depth + 1)
+        {
+            s->bound[t->var] = 0;
+        }
     }
 }
 
@@ -217,7 +216,6 @@ static dlq89_status scan_atom(eval_state *s, size_t depth)
     dlq89_cursor *cursor;
     dlq89_priv_atom *a;
     dlq89_scan *scan;
-    size_t bound_count;
     int found;
     int rc;
     int matched;
@@ -252,13 +250,12 @@ static dlq89_status scan_atom(eval_state *s, size_t depth)
         {
             break;
         }
-        bound_count = 0;
-        matched = bind_tuple(s, a, &bound_count);
+        matched = bind_tuple(s, a, depth);
         if (matched != 0)
         {
             st = join(s, depth + 1);
         }
-        unbind(s, bound_count);
+        unbind(s, a, depth);
         if (st != DLQ89_OK || s->stop != 0)
         {
             break;
@@ -337,15 +334,14 @@ dlq89_status dlq89_priv_materialize(dlq89_result *r)
     arity = max_arity(r->query);
     s.env = (dlq89_value *)dlq89_priv_malloc(
         r->query->var_count * sizeof(*s.env));
-    s.bound = (unsigned char *)dlq89_priv_malloc(r->query->var_count);
-    s.log = (size_t *)dlq89_priv_malloc(arity * sizeof(*s.log));
+    s.bound = (size_t *)dlq89_priv_malloc(
+        r->query->var_count * sizeof(*s.bound));
     s.scan_values = (dlq89_value *)dlq89_priv_malloc(
         arity * sizeof(*s.scan_values));
     s.scan_bound = (unsigned char *)dlq89_priv_malloc(arity);
     s.tuple = (dlq89_value *)dlq89_priv_malloc(arity * sizeof(*s.tuple));
     if ((s.env == NULL && r->query->var_count != 0) ||
         (s.bound == NULL && r->query->var_count != 0) ||
-        (s.log == NULL && arity != 0) ||
         (s.scan_values == NULL && arity != 0) ||
         (s.scan_bound == NULL && arity != 0) ||
         (s.tuple == NULL && arity != 0))
@@ -356,14 +352,13 @@ dlq89_status dlq89_priv_materialize(dlq89_result *r)
     {
         if (r->query->var_count != 0)
         {
-            memset(s.bound, 0, r->query->var_count);
+            memset(s.bound, 0, r->query->var_count * sizeof(*s.bound));
         }
         st = join(&s, 0);
     }
     dlq89_priv_free(s.tuple);
     dlq89_priv_free(s.scan_bound);
     dlq89_priv_free(s.scan_values);
-    dlq89_priv_free(s.log);
     dlq89_priv_free(s.bound);
     dlq89_priv_free(s.env);
     r->materialized = 1;

@@ -267,5 +267,21 @@ int main(void)
     {
         return 8;
     }
+    /* Every join level must restore only its own variable bindings. */
+    count = 0;
+    if (run_count(&db, "?- num(X), s(Y).", &count) != 0 || count != 4)
+    {
+        return 9;
+    }
+    count = 0;
+    if (run_count(&db, "?- num(X), s(Y), num(Z).", &count) != 0 || count != 8)
+    {
+        return 10;
+    }
+    count = 0;
+    if (run_count(&db, "?- num(X), s(Y), num(X).", &count) != 0 || count != 4)
+    {
+        return 11;
+    }
     return 0;
 }
